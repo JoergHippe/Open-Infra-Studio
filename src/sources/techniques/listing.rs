@@ -94,13 +94,15 @@ fn newest(pattern: &str, index: &str, listed: &str) -> Result<Vec<Sheet>, Vec<St
     let (folder, name) = folder_and_file(pattern);
     let asked_with = &pattern[(folder.len() + 1 + name.len()).min(pattern.len())..];
     let own_folder = http::joined(folder, "").unwrap_or_else(|| folder.to_owned());
-    let lies_there = |link: &str| !link.contains('/') || http::joined(index, link).is_some_and(|to| without_scheme(folder_and_file(&to).0) == without_scheme(&own_folder));
+    let elsewhere = |link: &str| http::joined(index, link).map(|to| folder_and_file(&to).0.to_owned()).filter(|to| link.contains('/') && without_scheme(to) != without_scheme(&own_folder));
     let pieces = pieces(name);
     let ending = file::suffix(name);
     let mut found: BTreeMap<String, Sheet> = BTreeMap::new();
     let mut beside: Vec<String> = Vec::new();
     for named in listed.split(|c: char| c.is_whitespace() || "\"'<>=,;&?#\\()".contains(c)) {
         let link = named;
+        let begins = link.as_ptr() as usize - listed.as_ptr() as usize;
+        let is_part_of_a_query = listed[..begins].ends_with(['?', '&', '=', ';']);
         let named = link.rsplit('/').next().unwrap_or(link);
         if named.is_empty() {
             continue;
@@ -112,7 +114,9 @@ fn newest(pattern: &str, index: &str, listed: &str) -> Result<Vec<Sheet>, Vec<St
             continue;
         };
         let called = reading.any.join("/");
-        let sheet = Sheet { called: called.clone(), url: format!("{folder}/{named}{asked_with}"), rank: (lies_there(link), age(reading.version)) };
+        let other = elsewhere(link);
+        let from = other.as_deref().filter(|_| !is_part_of_a_query).unwrap_or(folder);
+        let sheet = Sheet { called: called.clone(), url: format!("{from}/{named}{asked_with}"), rank: (other.is_none(), age(reading.version)) };
         match found.get(&called) {
             Some(known) if known.rank >= sheet.rank => {}
             _ => drop(found.insert(called, sheet)),

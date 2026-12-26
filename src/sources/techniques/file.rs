@@ -950,7 +950,7 @@ fn in_pieces<'a, T>(server: &'a Server<'a>, url: &str, others: u64, read: impl F
         return Ok(None);
     }
     let size = standing.size.unwrap_or(0);
-    match Package::read(server, url, standing, read) {
+    match Package::read(server, url, standing, fits, read) {
         Ok(read) => Ok(Some(read)),
         Err(Stop::Unfit(_)) if fits => Ok(None),
         Err(Stop::Unfit(why)) => Err(Fault::Failed(format!("{why} · {}{}: {}", megabytes(size),

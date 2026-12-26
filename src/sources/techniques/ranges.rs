@@ -196,6 +196,10 @@ fn in_requests(spans: &[Span], most: usize) -> Vec<Vec<Span>> {
     out
 }
 
+pub fn only_whole(url: &str) -> Fault {
+    Fault::OnlyWhole(format!("{} · {}", file::file_name(url), tr("deze server geeft alleen het hele bestand, geen delen", "this server gives only the whole file, not parts of it")))
+}
+
 impl<'a> Distant<'a> {
     pub fn new(server: &'a Server<'a>, url: &str, standing: Standing) -> Result<Distant<'a>, Fault> {
         let size = standing.size.ok_or_else(|| Fault::Failed(format!("{url} · {}", tr("de server zegt niet hoe groot dit bestand is", "the server does not say how large this file is"))))?;
@@ -216,7 +220,7 @@ impl<'a> Distant<'a> {
         let answered = self.server.parts(&self.url, &self.standing, asked, |asked, given| match given {
             Ranged::Renewed => Err(self.renewed()),
             Ranged::OnlyWhole if asked.len() > 1 => Ok(self.ask_apart(asked)),
-            Ranged::OnlyWhole => Err(Fault::OnlyWhole(format!("{} · {}", file::file_name(&self.url), tr("deze server geeft alleen het hele bestand, geen delen", "this server gives only the whole file, not parts of it")))),
+            Ranged::OnlyWhole => Err(only_whole(&self.url)),
             Ranged::Given(pieces) => {
                 let has = |span: &Span| pieces.iter().any(|(start, bytes)| *start <= span.start && start + bytes.len() as u64 >= span.end);
                 let (came, left_out): (Vec<Span>, Vec<Span>) = asked.into_iter().partition(has);

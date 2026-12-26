@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -7,13 +8,14 @@ use serde_json::Value as Json;
 use super::file::{self, bounds, meets};
 use super::pages::Pages;
 use super::zipped;
-use super::ranges::{joined_up, total, Remote, Span};
+use super::ranges::{joined_up, only_whole, total, Remote, Span};
 use crate::gis::files;
 use crate::gis::http::Standing;
 use crate::lang::tr;
 use crate::sources::fetch::{date, megabytes, Counted, End, Fault, Field, Note, Part, Server, Session};
 
 const START: u64 = 64 * 1024;
+const LIST_OF_TABLES: u64 = 1;
 const LONGEST_READ_AHEAD: u64 = 1024 * 1024;
 const ROWS_AT_ONCE: usize = 5000;
 const DEEPEST_INDEX: usize = 40;
@@ -54,6 +56,7 @@ struct Book<'a> {
     db: Connection,
     pages: Arc<Pages>,
     page: u64,
+    delivered: Cell<bool>,
 }
 
 fn number(bytes: &[u8], at: usize) -> u64 {
@@ -102,13 +105,13 @@ impl<'a> Book<'a> {
         remote.get(std::slice::from_ref(&start))?;
         let page = page_size(&file::file_name(url), &remote.pieces.cut(start).unwrap_or_default(), remote.pieces.size)?;
         let (db, pages) = Pages::connect(&remote.pieces).map_err(|e| Fault::Failed(format!("GeoPackage: {e}")))?;
-        let book = Book { remote, db, pages, page };
-        book.fetch_the_list_of_tables()?;
+        let book = Book { remote, db, pages, page, delivered: Cell::new(false) };
+        book.fetch_tree(LIST_OF_TABLES)?;
         Ok(book)
     }
 
-    fn fetch_the_list_of_tables(&self) -> Result<(), Fault> {
-        let mut level = vec![1];
+    fn fetch_tree(&self, root: u64) -> Result<(), Fault> {
+        let mut level = vec![root];
         for _ in 0..DEEPEST_INDEX {
             let spans: Vec<Span> = level.iter().map(|page| self.span(*page)).filter(|span| span.end <= self.remote.pieces.size).collect();
             self.remote.get(&spans)?;
@@ -264,6 +267,15 @@ impl<'a> Book<'a> {
             tr("de ruimtelijke index noemt objecten die niet in de tabel staan; het bestand is beschadigd", "the spatial index names objects that are not in the table; the file is damaged"))))
     }
 
+    fn count_of_the_index(&self, table: &Table) -> Result<u64, Fault> {
+        let listed = format!("rtree_{}_{}_rowid", table.name, table.geometry);
+        let root = self.once(|db| db.query_row("SELECT rootpage FROM sqlite_master WHERE name = ?1", [&listed], |r| r.get::<_, i64>(0)).optional())?;
+        let Some(root) = root.and_then(|page| u64::try_from(page).ok()) else { return Ok(0) };
+        self.fetch_tree(root)?;
+        let rows = self.once(|db| db.query_row(&format!("SELECT count(*) FROM {}", files::sql_name(&listed)), [], |r| r.get::<_, i64>(0)))?;
+        Ok(u64::try_from(rows).unwrap_or(0))
+    }
+
     fn indexed_rows(&self, table: &Table) -> Result<Indexed, Fault> {
         let node = files::sql_name(&format!("rtree_{}_{}_node", table.name, table.geometry));
         let number = |questions: &[String]| self.ask(questions, |db, sql| Ok(db.query_row(sql, [], |r| r.get::<_, Option<i64>>(0)).ok().flatten().and_then(|n| u64::try_from(n).ok())));
@@ -272,7 +284,11 @@ impl<'a> Book<'a> {
             format!("SELECT max(nodeno) FROM {node}"),
             format!("SELECT feature_count FROM gpkg_ogr_contents WHERE table_name = '{}'", table.name.replace('\'', "''")),
         ])?;
-        let at_most = told[0].zip(told[1]).map_or(u64::MAX, |(cells, nodes)| cells.saturating_mul(nodes));
+        let at_most = if self.remote.pieces.size <= file::FETCHED_UNASKED {
+            self.count_of_the_index(table)?
+        } else {
+            told[0].zip(told[1]).map_or(u64::MAX, |(cells, nodes)| cells.saturating_mul(nodes))
+        };
         let rows = match told[2] {
             None if at_most == 0 => number(&[format!("SELECT EXISTS (SELECT 1 FROM {})", files::sql_name(&table.name))])?[0],
             counted => counted,
@@ -284,22 +300,26 @@ impl<'a> Book<'a> {
 pub struct Package<'a> {
     server: &'a Server<'a>,
     url: String,
+    may_come_whole: bool,
     book: Rc<Book<'a>>,
 }
 
 impl<'a> Package<'a> {
-    pub fn read<T>(server: &'a Server<'a>, url: &str, standing: Standing, read: impl Fn(Package<'a>) -> Result<T, Stop>) -> Result<T, Stop> {
-        match Package::open(server, url, standing).and_then(&read) {
-            Err(Stop::Fault(Fault::Renewed(_))) => Package::open(server, url, server.standing(url)?).and_then(read),
+    pub fn read<T>(server: &'a Server<'a>, url: &str, standing: Standing, may_come_whole: bool, read: impl Fn(Package<'a>) -> Result<T, Stop>) -> Result<T, Stop> {
+        match Package::open(server, url, standing.clone(), may_come_whole).and_then(&read) {
+            Err(Stop::Fault(Fault::Renewed(_))) => match server.standing(url)? {
+                now if now.is_proven_same_as(&standing) => Err(only_whole(url).into()),
+                now => Package::open(server, url, now, may_come_whole).and_then(read),
+            },
             read => read,
         }
     }
 
-    fn open(server: &'a Server<'a>, url: &str, standing: Standing) -> Result<Package<'a>, Stop> {
+    fn open(server: &'a Server<'a>, url: &str, standing: Standing, may_come_whole: bool) -> Result<Package<'a>, Stop> {
         if !standing.names_a_version() {
             return Err(Stop::Unfit(format!("{} · {}", file::file_name(url), tr("deze server zegt niet welke versie van het bestand hij geeft; in delen gelezen kunnen twee versies door elkaar raken", "this server does not say which version of the file it gives; read in parts, two versions could be mixed"))));
         }
-        Ok(Package { server, url: url.to_owned(), book: Rc::new(Book::open(server, url, standing)?) })
+        Ok(Package { server, url: url.to_owned(), may_come_whole, book: Rc::new(Book::open(server, url, standing)?) })
     }
 
     pub fn size(&self) -> u64 {
@@ -329,12 +349,12 @@ impl<'a> Package<'a> {
             return unfit(tr("deze laag heeft geen ruimtelijke index; zonder index moet het hele bestand gelezen worden", "this layer has no spatial index; without one the whole file has to be read"));
         }
         let indexed = self.book.indexed_rows(&table)?;
-        if indexed.missing > 0 && (indexed.none || self.size() <= file::FETCHED_UNASKED) {
+        if indexed.missing > 0 && (indexed.none || self.may_come_whole) {
             return unfit(tr("de ruimtelijke index noemt niet alle objecten van deze laag; daarom moet het hele bestand gelezen worden", "the spatial index does not name all objects of this layer; so the whole file has to be read"));
         }
         let crs = self.server.form.crs.clone().or_else(|| table.crs.clone()).ok_or_else(|| Fault::Failed(file::names_no_crs(&table.name)))?;
         crate::gis::crs::ensure(&crs).map_err(Fault::Failed)?;
-        Ok(RemoteLayer { server: self.server, url: self.url.clone(), book: self.book.clone(), table, crs, delivered: false, not_indexed: indexed.missing, nowhere: 0 })
+        Ok(RemoteLayer { server: self.server, url: self.url.clone(), book: self.book.clone(), table, crs, not_indexed: indexed.missing, nowhere: 0 })
     }
 }
 
@@ -344,7 +364,6 @@ pub struct RemoteLayer<'a> {
     book: Rc<Book<'a>>,
     pub table: Table,
     crs: String,
-    delivered: bool,
     not_indexed: u64,
     nowhere: u64,
 }
@@ -412,8 +431,8 @@ impl Session for RemoteLayer<'_> {
 
     fn fetch(&mut self, area: [f64; 4], room: u64) -> Part {
         let mut got = self.features(area, room);
-        if matches!(got, Err(Fault::Renewed(_))) && !self.delivered {
-            let again = self.server.standing(&self.url).map_err(Stop::Fault).and_then(|standing| Package::read(self.server, &self.url, standing, |package| package.layers(&self.table.name)));
+        if matches!(got, Err(Fault::Renewed(_))) && !self.book.delivered.get() {
+            let again = self.server.standing(&self.url).map_err(Stop::Fault).and_then(|standing| Package::read(self.server, &self.url, standing, false, |package| package.layers(&self.table.name)));
             got = match again.map(|mut layers| layers.swap_remove(0)) {
                 Ok(layer) if layer.crs == self.crs => {
                     *self = layer;
@@ -424,7 +443,9 @@ impl Session for RemoteLayer<'_> {
                 Err(Stop::Fault(fault)) => Err(fault),
             };
         }
-        self.delivered |= got.is_ok();
+        if got.is_ok() {
+            self.book.delivered.set(true);
+        }
         got.unwrap_or_else(|fault| Part { end: fault.into(), ..Part::default() })
     }
 
