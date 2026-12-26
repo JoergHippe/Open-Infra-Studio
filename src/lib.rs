@@ -35,6 +35,7 @@ pub mod planning_commands;
 mod pointing;
 mod project;
 mod quantity_table;
+mod quick_hash;
 pub mod nlcs;
 mod object_data;
 pub mod nlcs_check;
