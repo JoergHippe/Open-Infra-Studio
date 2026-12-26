@@ -286,12 +286,22 @@ impl Old {
 }
 
 fn numbers_under_another_name(olds: &mut [Old], delivered: &[Supplied], tolerance: f64) {
-    let by_number: HashMap<&str, &Supplied> = delivered.iter().filter_map(|now| Some((now.identifier.as_deref()?, now))).collect();
-    let same_number = olds.iter().filter(|old| old.number_lost()).filter_map(|old| Some((old, *by_number.get(old.recorded.as_deref()?)?)));
-    let stands_at = |old: &Old, now: &Supplied| compare::differences(&old.supplied, now, tolerance).moved.is_none();
-    let (in_place, elsewhere): (Vec<_>, Vec<_>) = same_number.partition(|(old, now)| stands_at(old, now));
-    let on_the_place_of_another = || elsewhere.iter().any(|(_, now)| olds.iter().any(|other| stands_at(other, now)));
-    if !in_place.is_empty() && in_place.len() >= elsewhere.len() && !on_the_place_of_another() {
+    let supplied: Vec<Supplied> = olds.iter().map(|old| old.supplied.clone()).collect();
+    let number_there: HashMap<usize, Option<&str>> = compare::compare(&supplied, delivered, false, tolerance).pairs.iter().map(|(old, now, _)| (*old, delivered[*now].identifier.as_deref())).collect();
+    let numbers_before: HashSet<&str> = olds.iter().filter_map(|old| old.recorded.as_deref()).collect();
+    let numbers_now: HashSet<&str> = delivered.iter().filter_map(|now| now.identifier.as_deref()).collect();
+    let (mut kept, mut replaced, mut elsewhere, mut exchanged) = (0, 0, 0, 0);
+    for (at, old) in olds.iter().enumerate().filter(|(_, old)| old.number_lost()) {
+        let before = old.recorded.as_deref();
+        match number_there.get(&at) {
+            Some(now) if *now == before => kept += 1,
+            Some(Some(now)) if numbers_before.contains(now) => exchanged += 1,
+            Some(Some(_)) => replaced += 1,
+            _ if before.is_some_and(|number| numbers_now.contains(number)) => elsewhere += 1,
+            _ => {}
+        }
+    }
+    if exchanged == 0 && kept > replaced && kept >= elsewhere {
         olds.iter_mut().filter(|old| old.number_lost()).for_each(|old| old.supplied.identifier = old.recorded.clone());
     }
 }

@@ -224,8 +224,17 @@ fn content_both_read(one: &Form, other: &Form, layer: &str, row: &Json) -> u64 {
 
 type Spot = (String, String, u64);
 
+fn without_heights(geometry: &Json) -> Json {
+    match geometry {
+        Json::Array(position) if position.first().is_some_and(Json::is_number) => position.iter().take(2).map(Json::as_f64).collect(),
+        Json::Array(parts) => parts.iter().map(without_heights).collect(),
+        Json::Object(fields) => fields.iter().map(|(name, value)| (name.clone(), without_heights(value))).collect(),
+        other => other.clone(),
+    }
+}
+
 fn place_of(feature: &Json) -> u64 {
-    hash_of(&feature["geometry"].to_string())
+    hash_of(&without_heights(&feature["geometry"]).to_string())
 }
 
 fn revision_of(form: &Form) -> String {
@@ -235,6 +244,23 @@ fn revision_of(form: &Form) -> String {
 impl Ready {
     fn spot(&self) -> Option<Spot> {
         self.record.origin.as_ref().map(|o| (without_revision(&self.kind).to_string(), o.layer.clone(), self.place))
+    }
+
+    fn number(&self) -> Option<&String> {
+        self.record.origin.as_ref().filter(|_| self.stable)?.source.as_ref()
+    }
+
+    fn has_another_number_than(&self, e: &Earlier) -> bool {
+        let differ = |a: Option<&String>, b: Option<&String>| a.zip(b).is_some_and(|(a, b)| a != b);
+        differ(self.number(), e.number_now.as_ref()) || self.in_other_revisions.iter().any(|r| r.form == e.form && differ(r.number.as_ref(), e.number.as_ref()))
+    }
+
+    fn reads_the_same_as(&self, e: &Earlier) -> bool {
+        self.in_other_revisions.iter().any(|r| r.form == e.form && r.content == e.content)
+    }
+
+    fn kept_the_number_of(&self, e: &Earlier) -> bool {
+        self.number().is_some_and(|number| e.number.as_ref() == Some(number))
     }
 }
 
@@ -252,24 +278,41 @@ impl InRevision {
     }
 }
 
+type Saved = (Uuid, u32);
+
 struct Earlier {
     form: String,
-    delivery: Uuid,
+    saved: Saved,
     number: Option<String>,
+    number_now: Option<String>,
     content: u64,
 }
 
 #[derive(Default)]
 struct Here {
-    ids: HashMap<(String, String, String), Uuid>,
-    contents: HashMap<(String, String, u64), Uuid>,
-    renumbered: HashMap<(String, String, String), Uuid>,
-    ids_in_other_revisions: HashMap<(String, String, String, String), Uuid>,
+    ids: HashMap<(String, String, String), Saved>,
+    contents: HashMap<(String, String, u64), Saved>,
+    renumbered: HashMap<(String, String, String), Saved>,
+    ids_in_other_revisions: HashMap<(String, String, String, String), Saved>,
     on_the_spot: HashMap<Spot, Vec<Earlier>>,
 }
 
 impl Here {
-    fn delivered(&self, t: &Ready, coming: &HashMap<Spot, usize>) -> Option<Uuid> {
+    fn delivered(&self, coming: &[&Ready]) -> HashMap<Uuid, Saved> {
+        let mut found: HashMap<Uuid, Saved> = coming.iter().filter_map(|t| Some((t.id, self.by_number_or_content(t)?))).collect();
+        let used: HashSet<Saved> = found.values().copied().collect();
+        let mut left: HashMap<Spot, Vec<&Ready>> = HashMap::new();
+        for (spot, t) in coming.iter().filter(|t| !found.contains_key(&t.id)).filter_map(|t| Some((t.spot()?, *t))) {
+            left.entry(spot).or_default().push(t);
+        }
+        for (spot, coming) in left {
+            let there = self.on_the_spot.get(&spot).into_iter().flatten().filter(|e| !used.contains(&e.saved)).collect();
+            found.extend(one_to_one(coming, there));
+        }
+        found
+    }
+
+    fn by_number_or_content(&self, t: &Ready) -> Option<Saved> {
         let o = t.record.origin.as_ref()?;
         let kind = without_revision(&t.kind).to_string();
         let numbered = o.source.as_ref().map(|source| (kind.clone(), o.layer.clone(), source.clone()));
@@ -278,21 +321,26 @@ impl Here {
             _ => [o.content, t.whole_row].into_iter().find_map(|content| self.contents.get(&(kind.clone(), o.layer.clone(), content))),
         };
         let by_number = |r: &InRevision| self.ids_in_other_revisions.get(&(r.form.clone(), kind.clone(), o.layer.clone(), r.number.clone()?));
-        found
-            .or_else(|| self.renumbered.get(numbered.as_ref()?))
-            .or_else(|| t.in_other_revisions.iter().find_map(by_number))
-            .copied()
-            .or_else(|| self.same_on_the_spot(t, coming))
+        found.or_else(|| self.renumbered.get(numbered.as_ref()?)).or_else(|| t.in_other_revisions.iter().find_map(by_number)).copied()
     }
+}
 
-    fn same_on_the_spot(&self, t: &Ready, coming: &HashMap<Spot, usize>) -> Option<Uuid> {
-        let spot = t.spot()?;
-        let there = self.on_the_spot.get(&spot)?;
-        let alike = |e: &&Earlier| t.in_other_revisions.iter().any(|r| r.form == e.form && r.content == e.content);
-        let same_number = |e: &&Earlier| t.stable && e.number.is_some() && e.number == t.record.origin.as_ref().and_then(|o| o.source.clone());
-        let only_one = || there.first().filter(|_| there.len() == 1 && coming.get(&spot) == Some(&1));
-        there.iter().find(alike).or_else(|| there.iter().find(same_number)).or_else(only_one).map(|e| e.delivery)
+fn one_to_one(mut coming: Vec<&Ready>, mut there: Vec<&Earlier>) -> Vec<(Uuid, Saved)> {
+    let mut joined = Vec::new();
+    for same in [Ready::reads_the_same_as, Ready::kept_the_number_of] {
+        coming.retain(|t| {
+            let at = there.iter().position(|e| same(t, e) && !t.has_another_number_than(e));
+            joined.extend(at.map(|at| (t.id, there.remove(at).saved)));
+            at.is_none()
+        });
     }
+    if let [t] = coming[..] {
+        there.retain(|e| !t.has_another_number_than(e));
+        if let [e] = there[..] {
+            joined.push((t.id, e.saved));
+        }
+    }
+    joined
 }
 
 fn supplier(address: &str) -> String {
@@ -742,13 +790,14 @@ fn here(doc: &CadDocument, form: &Form, other_revisions: &[Form], earlier: &Hash
             let kind = without_revision(&r.kind).to_string();
             if let Some(o) = r.origin.filter(same) {
                 let revised = another_revision(&o.form, form);
+                let saved = (o.delivery, o.row);
                 if revised {
                     by_another_revision.entry(o.delivery).or_default().insert((kind.clone(), o.layer.clone(), o.row), o.clone());
                 }
-                found.contents.insert((kind.clone(), o.layer.clone(), o.content), o.delivery);
+                found.contents.insert((kind.clone(), o.layer.clone(), o.content), saved);
                 match o.source {
-                    Some(source) if revised => found.ids_in_other_revisions.insert((o.form, kind, o.layer, source), o.delivery),
-                    Some(source) => found.ids.insert((kind, o.layer, source), o.delivery),
+                    Some(source) if revised => found.ids_in_other_revisions.insert((o.form, kind, o.layer, source), saved),
+                    Some(source) => found.ids.insert((kind, o.layer, source), saved),
                     None => None,
                 };
             }
@@ -757,12 +806,14 @@ fn here(doc: &CadDocument, form: &Form, other_revisions: &[Form], earlier: &Hash
     for (delivery, things) in by_another_revision {
         for ((kind, o), feature) in originals::features(&delivery, things.into_iter().map(|((kind, _, row), o)| ((kind, o), row)))? {
             let feature: Json = serde_json::from_str(&feature).unwrap_or_default();
-            if let Some(number) = meaning::identifier_of(form, &o.layer, &feature) {
-                found.renumbered.insert((kind.clone(), o.layer.clone(), number), delivery);
+            let saved = (delivery, o.row);
+            let number_now = meaning::identifier_of(form, &o.layer, &feature);
+            if let Some(number) = &number_now {
+                found.renumbered.insert((kind.clone(), o.layer.clone(), number.clone()), saved);
             }
             if let Some(other) = other_revisions.iter().find(|other| revision_of(other) == o.form) {
                 let content = content_both_read(form, other, &o.layer, &feature);
-                found.on_the_spot.entry((kind, o.layer, place_of(&feature))).or_default().push(Earlier { form: o.form, delivery, number: o.source, content });
+                found.on_the_spot.entry((kind, o.layer, place_of(&feature))).or_default().push(Earlier { form: o.form, saved, number: o.source, number_now, content });
             }
         }
     }
@@ -794,16 +845,13 @@ pub fn write(mut p: Prepared) -> Result<(Json, Vec<(Uuid, Vec<Handle>)>), String
     let layers_here: HashSet<String> = doc.layers.iter().map(|l| l.name.to_ascii_uppercase()).collect();
     drop(doc);
     let again = p.again;
-    let mut coming: HashMap<Spot, usize> = HashMap::new();
-    for spot in p.deliveries.iter().flat_map(|d| &d.things).filter_map(Ready::spot) {
-        *coming.entry(spot).or_default() += 1;
-    }
+    let delivered = here.delivered(&p.deliveries.iter().flat_map(|d| &d.things).collect::<Vec<_>>());
     let mut found: BTreeMap<Uuid, usize> = BTreeMap::new();
     let mut asked_for_the_project: BTreeMap<Uuid, String> = BTreeMap::new();
     for d in &mut p.deliveries {
         let mut there = 0usize;
-        d.things.retain(|t| match here.delivered(t, &coming) {
-            Some(delivery) => {
+        d.things.retain(|t| match delivered.get(&t.id) {
+            Some(&(delivery, _)) => {
                 *found.entry(delivery).or_default() += 1;
                 asked_for_the_project.entry(delivery).or_insert_with(|| d.header.project_area.clone());
                 there += 1;
