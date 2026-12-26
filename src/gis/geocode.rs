@@ -147,13 +147,15 @@ fn nominatim_hit(r: &serde_json::Value) -> Option<Hit> {
 }
 
 fn parse_coordinates(q: &str) -> Option<Hit> {
-    let parts: Vec<f64> = q.split([',', ';', ' ']).filter(|s| !s.is_empty()).map(|s| s.parse().ok()).collect::<Option<_>>()?;
+    let is_a_name = |word: &str| ["rd", "x", "y"].iter().any(|name| word.eq_ignore_ascii_case(name));
+    let parts: Vec<f64> = q.split([',', ';', ':', '=', ' ']).filter(|s| !s.is_empty() && !is_a_name(s)).map(|s| s.parse().ok()).collect::<Option<_>>()?;
     let [a, b] = parts.as_slice() else { return None };
     if a.abs() <= 90.0 && b.abs() <= 180.0 {
         return Some(Hit::new(format!("{a}, {b}"), crate::lang::tr("breedtegraad, lengtegraad (WGS 84)", "latitude, longitude (WGS 84)").into(), "coördinaat", *b, *a, "invoer", ""));
     }
-    if (0.0..300_000.0).contains(a) && (289_000.0..630_000.0).contains(b) {
-        let ll = super::crs::transform("EPSG:28992", "EPSG:4326", [*a, *b]).ok()?;
+    let in_the_netherlands = |[x, y]: &[f64; 2]| (0.0..300_000.0).contains(x) && (289_000.0..630_000.0).contains(y);
+    if let Some([a, b]) = [[*a, *b], [*b, *a]].into_iter().find(in_the_netherlands) {
+        let ll = super::crs::transform("EPSG:28992", "EPSG:4326", [a, b]).ok()?;
         return Some(Hit::new(format!("X {a:.2}  Y {b:.2}"), crate::lang::tr("RD-coördinaat (EPSG:28992)", "RD coordinate (EPSG:28992)").into(), "coördinaat", ll[0], ll[1], "invoer", "nl"));
     }
     None

@@ -122,6 +122,8 @@ impl Look {
 struct Piece {
     print: u64,
     shape: u64,
+    print_on_its_point: Option<u64>,
+    shape_on_its_point: Option<u64>,
     form: Discriminant<EntityType>,
     kind: Option<String>,
     id: Option<String>,
@@ -133,9 +135,12 @@ struct Piece {
 impl Piece {
     fn of(entity: &EntityType) -> Self {
         let print = geometry_print(entity);
+        let on_its_point = drawn_on_its_point(entity);
         Self {
             print,
+            print_on_its_point: on_its_point.as_ref().map(geometry_print),
             shape: shape(entity).unwrap_or(print),
+            shape_on_its_point: on_its_point.as_ref().and_then(shape),
             form: std::mem::discriminant(entity),
             kind: value_of(entity, &KINDS),
             id: value_of(entity, &IDS)
@@ -149,6 +154,14 @@ impl Piece {
             layer: normalize_name(&entity.common().layer),
             look: Look::of(entity),
         }
+    }
+
+    fn prints(&self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.print).chain(self.print_on_its_point)
+    }
+
+    fn shapes(&self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.shape).chain(self.shape_on_its_point)
     }
 
     fn may_be(&self, other: &Piece) -> bool {
@@ -165,6 +178,11 @@ impl Piece {
     fn same_object(&self, other: &Piece) -> bool {
         self.id.is_some() && self.id == other.id && self.may_be(other)
     }
+}
+
+fn drawn_on_its_point(entity: &EntityType) -> Option<EntityType> {
+    let EntityType::Text(text) = entity else { return None };
+    crate::emit::text_on_its_point(text).map(EntityType::Text)
 }
 
 fn shape(entity: &EntityType) -> Option<u64> {
@@ -198,7 +216,7 @@ fn outline(entity: &EntityType) -> Option<Vec<[f64; 2]>> {
         EntityType::Polyline3D(line) => line.vertices.iter().map(|v| [v.position.x, v.position.y]).collect(),
         EntityType::Circle(circle) => vec![[circle.center.x, circle.center.y]],
         EntityType::Text(text) => {
-            let at = crate::emit::text_anchor(text);
+            let at = crate::emit::point_beside_text(text).unwrap_or_else(|| crate::emit::text_anchor(text));
             vec![[at.x, at.y]]
         }
         EntityType::MText(text) => vec![[text.insertion_point.x, text.insertion_point.y]],
@@ -505,8 +523,8 @@ fn relations(imports: &[ImportRecord], earlier: &[Earlier], arriving: &[Piece], 
 
 fn file_relations(imports: &[ImportRecord], earlier: &[Earlier], arriving: &[Piece], delivery: &Delivery) -> Relations {
     let known = |import: &ImportRecord| import.service.clone().unwrap_or_else(|| import.id.clone());
-    let prints: HashSet<u64> = arriving.iter().map(|piece| piece.print).collect();
-    let shapes: HashSet<u64> = arriving.iter().map(|piece| piece.shape).collect();
+    let prints: HashSet<u64> = arriving.iter().flat_map(Piece::prints).collect();
+    let shapes: HashSet<u64> = arriving.iter().flat_map(Piece::shapes).collect();
     let objects: HashSet<(&Option<String>, &str)> = arriving.iter().filter_map(|piece| Some((&piece.kind, piece.id.as_deref()?))).collect();
     let file = match &delivery.service {
         Service::OneOfFiles(name) => Some(name.as_str()),
@@ -625,7 +643,9 @@ impl<'a> Rule<'a> {
     fn identical(&mut self) {
         let mut by_print: HashMap<u64, Vec<usize>> = HashMap::new();
         for (at, piece) in self.arriving.iter().enumerate() {
-            by_print.entry(piece.print).or_default().push(at);
+            for print in piece.prints() {
+                by_print.entry(print).or_default().push(at);
+            }
         }
         for relation in [Relation::Same, Relation::Unknown, Relation::Other] {
             for closeness in 0..3 {
@@ -699,7 +719,7 @@ impl<'a> Rule<'a> {
     fn pair_identical(&mut self, at: usize, new: usize) {
         let (old, piece) = (&mut self.earlier[at], &self.arriving[new]);
         old.mine |= old.drawn_on.is_none() && old.piece.layer != piece.layer;
-        let moved_by_source = old.piece.layer != piece.layer;
+        let moved_by_source = old.piece.layer != piece.layer || old.print != piece.print;
         (self.old[at], self.new[new]) = if old.mine {
             (Old::Yours, New::Stands)
         } else if self.relation[at] != Relation::Same {
@@ -771,7 +791,9 @@ impl<'a> Rule<'a> {
     fn same_shape(&mut self) {
         let mut by_shape: HashMap<u64, Vec<usize>> = HashMap::new();
         for (at, piece) in self.arriving.iter().enumerate() {
-            by_shape.entry(piece.shape).or_default().push(at);
+            for shape in piece.shapes() {
+                by_shape.entry(shape).or_default().push(at);
+            }
         }
         for at in self.open(Relation::Same).into_iter().chain(self.open(Relation::Unknown)) {
             let old = &self.earlier[at];
@@ -779,7 +801,7 @@ impl<'a> Rule<'a> {
             if !self.delivery.complete && matches!(old.now, EntityType::RasterImage(_)) {
                 continue;
             }
-            let found = by_shape.get(&old.piece.shape).into_iter().flatten().copied()
+            let found = old.piece.shapes().filter_map(|shape| by_shape.get(&shape)).flatten().copied()
                 .find(|&new| self.new[new] == New::Open && self.may_be(at, new) && (same || self.same_older_map(at, new)));
             if let Some(new) = found {
                 self.settle(at, new);
@@ -1132,7 +1154,7 @@ pub(crate) fn refresh_map(label: &str, group: &str, entities: Vec<EntityType>, d
         let refreshed = layers.refresh_map_entities(entities, delivery)?;
         let every_picture: HashSet<Handle> = query(serde_json::json!({"type": "RASTERIMAGE"}))?.iter().map(|picture| picture.common().handle).collect();
         let pictures: Vec<Handle> = refreshed.drawn.iter().copied().filter(|drawn| every_picture.contains(drawn)).collect();
-        image_to_back(&pictures, layers)?;
+        image_to_back(&pictures)?;
         Ok(refreshed)
     })
 }
