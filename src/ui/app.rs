@@ -884,6 +884,12 @@ pub(super) fn badge(ui: &mut egui::Ui, text: &str, colour: Color32) {
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, Color32::BLACK);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum KlicPart {
+    Heading,
+    PlaceButton,
+}
+
 struct NlcsPage {
     status: Status,
     discipline: String,
@@ -894,7 +900,7 @@ struct NlcsPage {
     bgt_on: Vec<bool>,
     brk: bool,
     klic_path: String,
-    show_klic: bool,
+    show_klic: Option<KlicPart>,
     klic_browse: super::browse::Browse,
     klic: Option<Arc<klic::Levering>>,
     klic_preview: Preview2,
@@ -922,7 +928,7 @@ impl Default for NlcsPage {
             bgt_on: bgt::GROUPS.iter().map(|g| g.default_on).collect(),
             brk: true,
             klic_path: String::new(),
-            show_klic: false,
+            show_klic: None,
             klic_browse: Default::default(),
             klic: None,
             klic_preview: Vec::new(),
@@ -1684,7 +1690,7 @@ impl App {
             }
             UiMsg::Klic(path) => {
                 self.tab = Tab::Nlcs;
-                self.nlcs.show_klic = true;
+                self.nlcs.show_klic = Some(KlicPart::Heading);
                 if let Some(path) = path {
                     self.nlcs.klic_path = path.to_string_lossy().into_owned();
                     self.load_klic();
@@ -2803,7 +2809,7 @@ impl App {
                     self.nlcs.klic_on = lev.themes.iter().map(|(t, n)| (t.clone(), *n, true)).collect();
                     self.nlcs.klic = Some(Arc::new(lev));
                     self.nlcs.klic_preview = preview;
-                    self.nlcs.show_klic = true;
+                    self.nlcs.show_klic = Some(KlicPart::PlaceButton);
                 }
                 Err(e) => self.err(format!("KLIC: {e}")),
             }
@@ -2994,7 +3000,11 @@ impl App {
                     });
                 }
                 let ready = self.nlcs.klic_on.iter().any(|theme| theme.2) && self.nlcs.run.is_none() && self.nlcs.fetch.is_none();
-                if ui.add_enabled(ready, primary_button(tr("Levering in de tekening zetten", "Place delivery in the drawing"))).clicked() {
+                let place = ui.add_enabled(ready, primary_button(tr("Levering in de tekening zetten", "Place delivery in the drawing")));
+                if self.nlcs.show_klic.take_if(|part| *part == KlicPart::PlaceButton).is_some() {
+                    ui.scroll_to_rect_animation(place.rect, None, egui::style::ScrollAnimation::none());
+                }
+                if place.clicked() {
                     let (site, options) = (site.clone(), self.nlcs.klic_options());
                     self.nlcs.run = Some(Job::spawn(tr("KLIC tekenen…", "Drawing KLIC features…"), move |_| {
                         let done = basisdata::klic_place(&site, &lev, &options)?;
@@ -3004,7 +3014,7 @@ impl App {
                 }
             }
         });
-        if std::mem::take(&mut self.nlcs.show_klic) {
+        if self.nlcs.show_klic.take().is_some() {
             let klic = egui::Rect::from_min_max(top_of_klic, ui.min_rect().max);
             ui.scroll_to_rect_animation(klic, Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
         }

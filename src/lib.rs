@@ -1632,6 +1632,7 @@ impl OpenInfra {
             "GIS_Q_BGT" | "GIS_Q_BRK" | "GIS_SHEET" | "GIS_KLIC_IMPORT" => {
                 let arg = cmd.split_once(char::is_whitespace).map(|(_, a)| a).unwrap_or("");
                 match verb.as_str() {
+                    "GIS_KLIC_IMPORT" if arg.trim().is_empty() && bridge::scripted() => bridge::reply(false, lang::tr("geef een bestand", "give a file")),
                     "GIS_KLIC_IMPORT" if arg.trim().is_empty() => open_at_klic(host),
                     _ => base_data(host, &verb, arg),
                 }

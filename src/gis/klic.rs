@@ -395,13 +395,12 @@ impl Levering {
 
     pub fn lies_elsewhere(&self, site: &super::site::Site) -> Result<String, String> {
         let to_site = super::vector::data_to_site(site, "EPSG:28992", &[])?;
-        let everywhere = self.features.iter().flat_map(|feature| feature.points.iter().chain(feature.lines.iter().flat_map(|(line, _)| line))).filter_map(|at| to_site(*at));
-        let [west, south, east, north] = everywhere.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |[w, s, e, n], [x, y]| [w.min(x), s.min(y), e.max(x), n.max(y)]);
-        let area = site.bbox();
-        let away = (west - area[2]).max(area[0] - east).max(0.0).hypot((south - area[3]).max(area[1] - north).max(0.0)) * site.crs_unit_in_metres();
-        if west > east || away == 0.0 {
+        let from_the_project = |feature: &Feature| feature.distance_to(site.bbox(), &*to_site);
+        let nearest = self.features.iter().map(from_the_project).chain(self.extras.areas.iter().map(|area| from_the_project(&area.shape()))).fold(f64::INFINITY, f64::min);
+        if nearest == 0.0 || nearest.is_infinite() {
             return Ok(String::new());
         }
+        let away = nearest * site.crs_unit_in_metres();
         let away = if away < 1000.0 { format!("{away:.0} m") } else { format!("{:.0} km", away / 1000.0) };
         Ok(tr_format!(" LET OP: deze levering ligt helemaal buiten het projectgebied, {away} verderop. Controleer of dit de levering van dit project is.", " NOTE: this delivery lies entirely outside the project area, {away} away. Check whether this is the delivery of this project."))
     }
@@ -684,6 +683,12 @@ fn material(code: &str) -> &str {
 }
 
 impl Area {
+    pub fn shape(&self) -> Feature {
+        let mut shape = Feature { points: self.points.clone(), lines: self.lines.iter().map(|line| (line.clone(), false)).collect(), ..Feature::default() };
+        self.polygons.iter().for_each(|rings| shape.push_area(rings.iter().cloned()));
+        shape
+    }
+
     pub fn before_digging(&self) -> String {
         tr_format!("Neem contact op met {} voordat je hier graaft.", "Contact {} before you dig here.", self.owner_in_words())
     }
@@ -737,8 +742,8 @@ fn starting_a_sentence(words: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-pub fn before_digging(areas: &[&Area]) -> String {
-    const TOLD: usize = 3;
+pub fn before_digging(areas: &[&Area], each_holds_its_own: bool) -> String {
+    let told_here = if each_holds_its_own { 3 } else { usize::MAX };
     let mut demands: Vec<String> = Vec::new();
     for area in areas {
         let demand = starting_a_sentence(&format!("{}: {}", area.whom(), area.demanded().trim_end_matches('.')));
@@ -749,8 +754,8 @@ pub fn before_digging(areas: &[&Area]) -> String {
     if demands.is_empty() {
         return String::new();
     }
-    let more = demands.len().saturating_sub(TOLD);
-    demands.truncate(TOLD);
+    let more = demands.len().saturating_sub(told_here);
+    demands.truncate(told_here);
     let mut told = tr_format!(
         " LET OP: gebieden waar een eis voorzorgsmaatregel geldt (rood gearceerd): {}. Neem contact op voordat je daar graaft. {}.",
         " NOTE: areas where a precaution is required (hatched in red): {}. Make contact before you dig there. {}.",

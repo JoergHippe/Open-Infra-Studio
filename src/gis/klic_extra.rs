@@ -245,8 +245,9 @@ pub(super) fn extras(doc: &roxmltree::Document) -> Extras {
         }
     }
     for area in x.areas.iter_mut().filter(|area| area.kind == EV && area.file.is_none() && !area.value.is_empty()) {
-        let says_the_same = |a: &&Attachment| a.kind == THEME_EV && a.operator == area.operator && a.stated == area.value && (a.thema.is_empty() || a.thema == area.thema);
-        let Some(document) = x.attachments.iter().find(says_the_same) else { continue };
+        let mut says_the_same = x.attachments.iter().filter(|a| a.kind == THEME_EV && a.operator == area.operator && a.stated == area.value);
+        let of_this_theme = says_the_same.clone().find(|a| a.thema == area.thema);
+        let Some(document) = of_this_theme.or_else(|| says_the_same.find(|a| a.thema.is_empty())) else { continue };
         area.file = Some(document.path.clone());
         if area.explained.is_empty() {
             area.explained = document.explained.clone();

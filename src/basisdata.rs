@@ -100,7 +100,15 @@ fn in_parts(text: &str) -> Vec<String> {
                 part.push(' ');
                 part.push_str(word);
             }
-            _ => parts.push(word.to_string()),
+            _ => {
+                let mut rest = word;
+                while rest.len() > LONGEST {
+                    let (piece, after) = rest.split_at(rest.floor_char_boundary(LONGEST));
+                    parts.push(piece.to_string());
+                    rest = after;
+                }
+                parts.push(rest.to_string());
+            }
         }
     }
     parts
@@ -474,7 +482,7 @@ pub fn klic_place(site: &Site, lev: &klic::Levering, opt: &KlicOptions) -> Resul
         ..bridge::Delivery::default()
     };
     let (refreshed, layers) = batch.refresh(&label, bridge::KLIC_GROUP, format!("KLIC-levering {} (Kadaster)", lev.meldnummer), &delivery)?;
-    let mut extra = lev.lies_elsewhere(site)? + &klic::before_digging(&precautions) + &lev.told(&drawn, klic::View::Plan) + &standing.told + &kept_labels;
+    let mut extra = lev.lies_elsewhere(site)? + &klic::before_digging(&precautions, o.object_data) + &lev.told(&drawn, klic::View::Plan) + &standing.told + &kept_labels;
     if !lev.extras.attachments.is_empty() {
         extra.push_str(&format!(" {} {}.", lev.extras.attachments.len(), crate::lang::tr("bijlagen: open ze op de pagina BGT · Kadaster · KLIC", "attachments: open them on the BGT · Kadaster · KLIC page")));
     }
