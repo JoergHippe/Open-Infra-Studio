@@ -377,17 +377,25 @@ pub(crate) struct RoadLines {
     corridor: HashSet<Handle>,
     junction_edges: Vec<Corner>,
     returns: HashSet<Handle>,
+    axes: Vec<(Handle, String)>,
     unit: f64,
+}
+
+fn on_the_axis_layer(e: &EntityType) -> bool {
+    nlcs::parse_layer(&e.common().layer).is_ok_and(|layer| (layer.group.as_str(), layer.object.as_str()) == ("AM", "AS"))
 }
 
 impl RoadLines {
     pub(crate) fn of(doc: &CadDocument, unit: f64, counted: &dyn Fn(&EntityType) -> bool) -> RoadLines {
         let corridor = crate::bridge::index_read().into_iter().filter(|(kind, ..)| kind == "corridor").flat_map(|(_, _, hs)| hs).collect();
-        let mut lines = RoadLines { paved: HashSet::new(), kerbs: HashSet::new(), corridor, junction_edges: Vec::new(), returns: HashSet::new(), unit };
+        let mut lines = RoadLines { paved: HashSet::new(), kerbs: HashSet::new(), corridor, junction_edges: Vec::new(), returns: HashSet::new(), axes: Vec::new(), unit };
         let mut arcs = Vec::new();
         let mut loose = Vec::new();
         for e in doc.model_space_entities().filter(|e| counted(e)) {
             let fields = crate::object_data::data(e);
+            if crate::civiel::as_profiel::is_axis(e) && !matches!(e, EntityType::Text(_)) && on_the_axis_layer(e) {
+                lines.axes.push((e.common().handle, fields["as"].clone()));
+            }
             match road(e, &fields) {
                 Some(Road::Layer(_)) => {
                     lines.paved.insert(e.common().layer.clone());
@@ -421,7 +429,16 @@ impl RoadLines {
         self.corridor.contains(&e.common().handle) || self.returns.contains(&e.common().handle)
     }
 
+    fn follows_a_counted_axis(&self, e: &EntityType, fields: &BTreeMap<String, String>) -> bool {
+        let made_for = fields.get("as_handle").and_then(|handle| crate::civiel::api::parse_handle(handle).ok());
+        fields.contains_key("corridor") && on_the_axis_layer(e)
+            && self.axes.iter().any(|(axis, name)| Some(*axis) == made_for || Some(name) == fields.get("as"))
+    }
+
     fn drawn_elsewhere(&self, e: &EntityType, fields: &BTreeMap<String, String>) -> bool {
+        if self.follows_a_counted_axis(e, fields) {
+            return true;
+        }
         let layer = &e.common().layer;
         if self.corridor.contains(&e.common().handle) {
             return self.paved.contains(layer) || self.kerbs.contains(layer);
@@ -1252,6 +1269,7 @@ pub fn compute(doc: &CadDocument, unit_factor: f64, selection: Option<&HashSet<H
             && !crate::profielkader::is_profile_graphics(e)
             && !crate::compare::is_overlay(e)
             && !crate::civiel::landmeten::is_cross(e)
+            && crate::civiel::data_value(e, "profieltype").is_none()
     };
     let lines = RoadLines::of(doc, f, &counted);
     let mut junctions: Vec<(String, crate::civiel::terrein::Tin)> = Vec::new();

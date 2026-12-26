@@ -780,7 +780,7 @@ fn belongs_to_a_view(line: &EntityType) -> bool {
     has_any(line, &VIEWS) || super::data_value(line, "rol").is_some_and(|rol| rol == "profiel" || rol == "kader")
 }
 
-fn is_axis(e: &EntityType) -> bool {
+pub(crate) fn is_axis(e: &EntityType) -> bool {
     let first = e.common().extended_data.get_record(crate::bridge::XDATA_APP).and_then(|r| r.values.first());
     matches!(first, Some(ocs_plugin_api::host::XDataValue::String(s)) if s.starts_with("as=")) && super::data_value(e, "verschuiving_m").is_none()
 }
