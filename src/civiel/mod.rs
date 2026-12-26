@@ -15,6 +15,7 @@ pub mod model3d;
 pub mod ondergrond;
 pub mod rerun;
 pub mod riool;
+pub mod riool_in_profiel;
 pub mod compare;
 pub mod terrein;
 pub mod bladen;
@@ -400,6 +401,18 @@ impl Out {
 
     pub fn is_empty(&self) -> bool {
         self.layers.iter().all(|(_, e)| e.is_empty())
+    }
+
+    pub(crate) fn draw_instead_on(&mut self, other: &LayerSpec, layer: &str) {
+        let (moved, kept) = std::mem::take(&mut self.layers).into_iter().partition(|(spec, _)| spec.name == layer);
+        self.layers = kept;
+        for (spec, mut entities) in moved {
+            for common in entities.iter_mut().map(EntityType::common_mut) {
+                common.layer = other.name.clone();
+                common.color = bridge::nlcs_color(&spec);
+            }
+            self.put(other, entities);
+        }
     }
 
     pub(crate) fn entities(&self) -> impl Iterator<Item = &EntityType> {
@@ -1022,17 +1035,17 @@ impl Maaiveld {
     }
 
     pub fn find(ctx: &Ctx, doc: &ocs_plugin_api::host::codec::CadDocument) -> Result<Maaiveld, String> {
-        Self::find_again(ctx, doc, &LaidOn::default())
+        Self::find_again(ctx, &levering::Terrains::of(doc), &LaidOn::default())
     }
 
-    fn find_again(ctx: &Ctx, doc: &ocs_plugin_api::host::codec::CadDocument, was: &LaidOn) -> Result<Maaiveld, String> {
+    fn find_again(ctx: &Ctx, terrains: &levering::Terrains, was: &LaidOn) -> Result<Maaiveld, String> {
         if let Some(g) = &ctx.opt.puntenwolk {
             return Ok(Maaiveld::Puntenwolk(puntenwolk::Strook::new(ctx, g)?));
         }
         if ctx.opt.grond == Some(GivenGround::Ahn) {
             return Ok(Maaiveld::Bron(hoogtebron_ahn(ctx)?));
         }
-        let ground = levering::Ground::read(doc, &['B'])?;
+        let ground = terrains.ground(&['B'])?;
         match ground.is_empty() {
             false => Ok(Maaiveld::Tin(ground)),
             true if ctx.opt.grond == Some(GivenGround::Tin) => {
