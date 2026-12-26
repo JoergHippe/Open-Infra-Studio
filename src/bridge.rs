@@ -2210,6 +2210,7 @@ thread_local! {
     static CREDITS_DUE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static CREDITED_WRITES: std::cell::RefCell<Vec<CreditedWrite>> = const { std::cell::RefCell::new(Vec::new()) };
     static STEP_DREW: std::cell::RefCell<HashSet<Handle>> = std::cell::RefCell::new(HashSet::new());
+    static STEP_REMOVED_WHAT_STOOD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct CreditedWrite {
@@ -2221,6 +2222,11 @@ struct CreditedWrite {
 fn each_drawn_set(mut change: impl FnMut(&mut HashSet<Handle>)) {
     STEP_DREW.with(|step| change(&mut step.borrow_mut()));
     CREDITED_WRITES.with(|writes| writes.borrow_mut().iter_mut().for_each(|write| change(&mut write.drawn)));
+}
+
+fn start_step_tally() {
+    STEP_DREW.take();
+    STEP_REMOVED_WHAT_STOOD.set(false);
 }
 
 fn drew(handles: &[Handle]) {
@@ -2446,7 +2452,7 @@ pub(crate) fn with_import_undo<R>(label: &str, write: impl FnOnce() -> Result<R,
     }
     with_writes_held(|| {
         begin_layer_undo(label)?;
-        STEP_DREW.take();
+        start_step_tally();
         struct CloseUndo;
         impl Drop for CloseUndo {
             fn drop(&mut self) {
@@ -2586,7 +2592,7 @@ fn open_command_step(label: &str) -> Result<(), String> {
         return Err(e);
     }
     IMPORT_UNDO_OPEN.set(true);
-    STEP_DREW.take();
+    start_step_tally();
     STEP_IMPORTS.set(Some(StepImports::default()));
     Ok(())
 }
@@ -2827,10 +2833,14 @@ fn remove_each(handles: &[Handle]) -> Vec<Handle> {
     if handles.is_empty() {
         return Vec::new();
     }
-    match request(PluginRequest::RemoveEntities { handles: handles.to_vec() }) {
+    let removed: Vec<Handle> = match request(PluginRequest::RemoveEntities { handles: handles.to_vec() }) {
         Ok(PluginResponse::Bools(done)) => handles.iter().zip(done).filter(|(_, d)| *d).map(|(h, _)| *h).collect(),
         _ => Vec::new(),
+    };
+    if STEP_DREW.with(|drawn| removed.iter().any(|handle| !drawn.borrow().contains(handle))) {
+        STEP_REMOVED_WHAT_STOOD.set(true);
     }
+    removed
 }
 
 pub(crate) fn entity_batches(
@@ -4669,28 +4679,46 @@ fn model_space_is_in_front() -> bool {
 }
 
 fn drawing_was_empty_before_this_step() -> bool {
+    if STEP_REMOVED_WHAT_STOOD.get() {
+        return false;
+    }
     let drawn = STEP_DREW.with(|drawn| drawn.borrow().len() as u64);
     query_page(&serde_json::json!({"layout": "Model", "limit": 1})).is_ok_and(|page| page.count <= drawn)
 }
 
-fn show(area: Option<Rect>) {
+pub(crate) struct Sight {
+    area: Option<Rect>,
+    in_view: bool,
+}
+
+impl Sight {
+    fn of_project_area() -> Self {
+        let area = project_area();
+        Self { area, in_view: area.zip(view_rect()).is_some_and(|(area, view)| overlap(area, view)) }
+    }
+
+    pub(crate) fn of_placed(placed: &[EntityType]) -> Self {
+        let any_reaches = |area: Rect| placed.iter().any(|entity| reaches(entity, area));
+        if project_area().is_none_or(any_reaches) {
+            return Self::of_project_area();
+        }
+        Self { area: placed.iter().filter_map(extent).reduce(union), in_view: view_rect().is_some_and(any_reaches) }
+    }
+}
+
+pub(crate) fn show(sight: &Sight) {
     if !model_space_is_in_front() {
         return;
     }
-    match area {
-        Some(area) if view_rect().is_some_and(|view| overlap(area, view)) && !drawing_was_empty_before_this_step() => {}
+    match sight.area {
+        Some(_) if sight.in_view && !drawing_was_empty_before_this_step() => {}
         Some([w, s, e, n]) => drop(zoom_window([w, s], [e, n])),
         None => zoom_extents(),
     }
 }
 
 pub(crate) fn show_project_area() {
-    show(project_area());
-}
-
-pub(crate) fn show_placed(placed: Option<Rect>) {
-    let elsewhere = placed.filter(|placed| project_area().is_some_and(|area| !overlap(*placed, area)));
-    show(elsewhere.or_else(project_area));
+    show(&Sight::of_project_area());
 }
 
 pub fn zoom_window(min: [f64; 2], max: [f64; 2]) -> Result<(), String> {
