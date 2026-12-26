@@ -392,6 +392,19 @@ impl Levering {
         all - self.contents.left_out.iter().filter(|left| left.why == Why::Administration).count()
     }
 
+    pub fn lies_elsewhere(&self, site: &super::site::Site) -> Result<String, String> {
+        let to_site = super::vector::data_to_site(site, "EPSG:28992", &[])?;
+        let everywhere = self.features.iter().flat_map(|feature| feature.points.iter().chain(feature.lines.iter().flat_map(|(line, _)| line))).filter_map(|at| to_site(*at));
+        let [west, south, east, north] = everywhere.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |[w, s, e, n], [x, y]| [w.min(x), s.min(y), e.max(x), n.max(y)]);
+        let area = site.bbox();
+        let away = (west - area[2]).max(area[0] - east).max(0.0).hypot((south - area[3]).max(area[1] - north).max(0.0)) * site.crs_unit_in_metres();
+        if west > east || away == 0.0 {
+            return Ok(String::new());
+        }
+        let away = if away < 1000.0 { format!("{away:.0} m") } else { format!("{:.0} km", away / 1000.0) };
+        Ok(tr_format!(" LET OP: deze levering ligt helemaal buiten het projectgebied, {away} verderop. Controleer of dit de levering van dit project is.", " NOTE: this delivery lies entirely outside the project area, {away} away. Check whether this is the delivery of this project."))
+    }
+
     pub fn told(&self, drawn: &Drawn, view: View) -> String {
         let contents = &self.contents;
         let left = |why: Why| contents.left_out.iter().filter(move |left| left.why == why);
@@ -601,7 +614,7 @@ pub fn abbreviation(thema: &str) -> &'static str {
 pub fn label(f: &Feature) -> String {
     let operator = attr(f, "netbeheerder").map(short_operator).unwrap_or_default();
     let mut parts: Vec<String> = [abbreviation(thema(f)).to_string(), operator].into_iter().filter(|s| !s.is_empty()).collect();
-    if let Some(d) = attr(f, "diameter").filter(|d| !d.is_empty()) {
+    if let Some(d) = attr(f, "diameter").filter(|d| states_a_size(d)) {
         parts.push(d.to_string());
     }
     if let Some(m) = attr(f, "materiaal").filter(|m| !m.is_empty() && *m != "onbekend") {
@@ -609,6 +622,10 @@ pub fn label(f: &Feature) -> String {
     }
     parts.extend(Some(Condition::of(f).on_the_label()).filter(|s| !s.is_empty()).map(str::to_string));
     parts.join(" ")
+}
+
+fn states_a_size(diameter: &str) -> bool {
+    diameter.contains(|digit| ('1'..='9').contains(&digit))
 }
 
 fn drawn_as_other_before_records(thema: &str) -> bool {
