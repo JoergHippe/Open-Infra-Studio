@@ -198,6 +198,11 @@ pub fn point_beside_text(text: &Text) -> Option<Vector3> {
     ((text.horizontal_alignment, text.vertical_alignment) == beside).then(|| text_anchor(text) - Vector3::new(text.height * FROM_POINT_TO_ITS_TEXT, 0.0, 0.0))
 }
 
+pub fn text_on_its_point(text: &Text) -> Option<Text> {
+    let point = point_beside_text(text)?;
+    Some(Text { horizontal_alignment: TextHorizontalAlignment::Center, insertion_point: point, alignment_point: Some(point), ..text.clone() })
+}
+
 pub fn text_anchor(text: &Text) -> Vector3 {
     use TextHorizontalAlignment::{Aligned, Fit, Left};
     match (text.horizontal_alignment, text.vertical_alignment) {

@@ -258,14 +258,13 @@ fn place_features(placement: &crs::Placement, site: &Site, features: &[Feature],
         polylines.extend(lines.iter().map(|(pts, stroke)| emit::polyline(pts, *stroke, false, layer, 1.0, data)));
         markers.extend(emit::markers(&points, layer, text_h * emit::POINT_MARKER_RADIUS, data));
         if let Some(text) = style.label_field.as_ref().and_then(|key| feature.props.get(key)).and_then(vector::prop_text) {
-            if let ([], [point]) = (lines.as_slice(), points.as_slice()) {
-                labels.push(emit::text_beside_point(*point, &text, text_h, layer, data));
-                continue;
-            }
             let anchor = lines.first().into_iter().flat_map(|(pts, _)| pts).chain(&points);
             let (x, y, n) = anchor.fold((0.0, 0.0, 0usize), |(x, y, n), p| (x + p[0], y + p[1], n + 1));
             let at = [x / n as f64, y / n as f64];
-            labels.push(emit::text(at, &text, text_h, 0.0, layer, data));
+            labels.push(match lines.is_empty() {
+                true => emit::text_beside_point(at, &text, text_h, layer, data),
+                false => emit::text(at, &text, text_h, 0.0, layer, data),
+            });
         }
     }
     polylines.append(&mut markers);

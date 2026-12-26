@@ -1,7 +1,6 @@
 use super::*;
 use crate::gis::vector::{clip_area, clip_line};
 use crate::object_data::PART_APP;
-use ocs_plugin_api::host::codec::Vector3;
 use std::mem::Discriminant;
 
 #[derive(Clone, Debug, Default)]
@@ -123,6 +122,7 @@ impl Look {
 struct Piece {
     print: u64,
     shape: u64,
+    print_on_its_point: Option<u64>,
     shape_on_its_point: Option<u64>,
     form: Discriminant<EntityType>,
     kind: Option<String>,
@@ -135,10 +135,12 @@ struct Piece {
 impl Piece {
     fn of(entity: &EntityType) -> Self {
         let print = geometry_print(entity);
+        let on_its_point = drawn_on_its_point(entity);
         Self {
             print,
+            print_on_its_point: on_its_point.as_ref().map(geometry_print),
             shape: shape(entity).unwrap_or(print),
-            shape_on_its_point: shape_on_its_point(entity),
+            shape_on_its_point: on_its_point.as_ref().and_then(shape),
             form: std::mem::discriminant(entity),
             kind: value_of(entity, &KINDS),
             id: value_of(entity, &IDS)
@@ -152,6 +154,10 @@ impl Piece {
             layer: normalize_name(&entity.common().layer),
             look: Look::of(entity),
         }
+    }
+
+    fn prints(&self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.print).chain(self.print_on_its_point)
     }
 
     fn shapes(&self) -> impl Iterator<Item = u64> {
@@ -174,31 +180,23 @@ impl Piece {
     }
 }
 
-fn mm(at: f64) -> i64 {
-    (at * 1e3).round() as i64
-}
-
-fn text_shape(value: &str, at: Vector3) -> u64 {
-    use std::hash::{Hash, Hasher};
-
-    let mut hash = std::hash::DefaultHasher::new();
-    ("text", value, mm(at.x), mm(at.y)).hash(&mut hash);
-    hash.finish()
-}
-
-fn shape_on_its_point(entity: &EntityType) -> Option<u64> {
+fn drawn_on_its_point(entity: &EntityType) -> Option<EntityType> {
     let EntityType::Text(text) = entity else { return None };
-    Some(text_shape(&text.value, crate::emit::point_beside_text(text)?))
+    crate::emit::text_on_its_point(text).map(EntityType::Text)
 }
 
 fn shape(entity: &EntityType) -> Option<u64> {
     use std::hash::{Hash, Hasher};
 
+    let mm = |at: f64| (at * 1e3).round() as i64;
     let mut hash = std::hash::DefaultHasher::new();
     match entity {
         EntityType::Circle(circle) => ("circle", mm(circle.center.x), mm(circle.center.y)).hash(&mut hash),
-        EntityType::Text(text) => return Some(text_shape(&text.value, crate::emit::text_anchor(text))),
-        EntityType::MText(text) => return Some(text_shape(&text.value, text.insertion_point)),
+        EntityType::Text(text) => {
+            let at = crate::emit::text_anchor(text);
+            ("text", &text.value, mm(at.x), mm(at.y)).hash(&mut hash);
+        }
+        EntityType::MText(text) => ("text", &text.value, mm(text.insertion_point.x), mm(text.insertion_point.y)).hash(&mut hash),
         EntityType::RasterImage(image) => ("image", outline(entity)?.iter().map(|p| [mm(p[0]), mm(p[1])]).collect::<Vec<_>>(), image.insertion_point.z.to_bits()).hash(&mut hash),
         EntityType::Hatch(_) => {
             let rounded: Vec<[i64; 2]> = outline(entity)?.iter().map(|p| [mm(p[0]), mm(p[1])]).collect();
@@ -218,7 +216,7 @@ fn outline(entity: &EntityType) -> Option<Vec<[f64; 2]>> {
         EntityType::Polyline3D(line) => line.vertices.iter().map(|v| [v.position.x, v.position.y]).collect(),
         EntityType::Circle(circle) => vec![[circle.center.x, circle.center.y]],
         EntityType::Text(text) => {
-            let at = crate::emit::text_anchor(text);
+            let at = crate::emit::point_beside_text(text).unwrap_or_else(|| crate::emit::text_anchor(text));
             vec![[at.x, at.y]]
         }
         EntityType::MText(text) => vec![[text.insertion_point.x, text.insertion_point.y]],
@@ -525,7 +523,7 @@ fn relations(imports: &[ImportRecord], earlier: &[Earlier], arriving: &[Piece], 
 
 fn file_relations(imports: &[ImportRecord], earlier: &[Earlier], arriving: &[Piece], delivery: &Delivery) -> Relations {
     let known = |import: &ImportRecord| import.service.clone().unwrap_or_else(|| import.id.clone());
-    let prints: HashSet<u64> = arriving.iter().map(|piece| piece.print).collect();
+    let prints: HashSet<u64> = arriving.iter().flat_map(Piece::prints).collect();
     let shapes: HashSet<u64> = arriving.iter().flat_map(Piece::shapes).collect();
     let objects: HashSet<(&Option<String>, &str)> = arriving.iter().filter_map(|piece| Some((&piece.kind, piece.id.as_deref()?))).collect();
     let file = match &delivery.service {
@@ -645,7 +643,9 @@ impl<'a> Rule<'a> {
     fn identical(&mut self) {
         let mut by_print: HashMap<u64, Vec<usize>> = HashMap::new();
         for (at, piece) in self.arriving.iter().enumerate() {
-            by_print.entry(piece.print).or_default().push(at);
+            for print in piece.prints() {
+                by_print.entry(print).or_default().push(at);
+            }
         }
         for relation in [Relation::Same, Relation::Unknown, Relation::Other] {
             for closeness in 0..3 {
@@ -719,7 +719,7 @@ impl<'a> Rule<'a> {
     fn pair_identical(&mut self, at: usize, new: usize) {
         let (old, piece) = (&mut self.earlier[at], &self.arriving[new]);
         old.mine |= old.drawn_on.is_none() && old.piece.layer != piece.layer;
-        let moved_by_source = old.piece.layer != piece.layer;
+        let moved_by_source = old.piece.layer != piece.layer || old.print != piece.print;
         (self.old[at], self.new[new]) = if old.mine {
             (Old::Yours, New::Stands)
         } else if self.relation[at] != Relation::Same {
@@ -780,12 +780,6 @@ impl<'a> Rule<'a> {
         found.first().copied()
     }
 
-    fn keep(&mut self, at: usize, new: usize) {
-        self.old[at] = if self.earlier[at].mine { Old::Yours } else { Old::Left };
-        self.new[new] = New::Stands;
-        self.stands[new] = Some(self.earlier[at].handle());
-    }
-
     fn settle(&mut self, at: usize, new: usize) {
         (self.old[at], self.new[new]) = match self.earlier[at].mine {
             true => (Old::Yours, New::Stands),
@@ -801,19 +795,16 @@ impl<'a> Rule<'a> {
                 by_shape.entry(shape).or_default().push(at);
             }
         }
-        for at in [Relation::Same, Relation::Unknown, Relation::Other].into_iter().flat_map(|relation| self.open(relation)).collect::<Vec<_>>() {
+        for at in self.open(Relation::Same).into_iter().chain(self.open(Relation::Unknown)) {
             let old = &self.earlier[at];
             let same = self.relation[at] == Relation::Same;
-            let says_the_same = !same && old.piece.text.is_some();
             if !self.delivery.complete && matches!(old.now, EntityType::RasterImage(_)) {
                 continue;
             }
-            let found = by_shape.get(&old.piece.shape).into_iter().flatten().copied()
-                .find(|&new| self.new[new] == New::Open && self.may_be(at, new) && (same || says_the_same || self.relation[at] == Relation::Unknown && self.same_older_map(at, new)));
-            match found {
-                Some(new) if says_the_same => self.keep(at, new),
-                Some(new) => self.settle(at, new),
-                None => {}
+            let found = old.piece.shapes().filter_map(|shape| by_shape.get(&shape)).flatten().copied()
+                .find(|&new| self.new[new] == New::Open && self.may_be(at, new) && (same || self.same_older_map(at, new)));
+            if let Some(new) = found {
+                self.settle(at, new);
             }
         }
     }
