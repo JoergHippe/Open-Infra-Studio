@@ -4639,27 +4639,41 @@ pub fn zoom_extents() {
     let _ = zoom_keeping_selection("ZOOMEXTENTS");
 }
 
-const A_SPECK_OF_THE_VIEW: f64 = 0.02;
-
 fn project_area() -> Option<[f64; 4]> {
     site().zip(target()).map(|(site, target)| site.drawing_rect(target.unit_factor))
 }
 
-fn project_area_is_in_view() -> bool {
-    project_area().zip(view_rect()).is_some_and(|(area, view)| {
-        let overlaps = area[2] >= view[0] && area[0] <= view[2] && area[3] >= view[1] && area[1] <= view[3];
-        overlaps && (area[2] - area[0]).max(area[3] - area[1]) > A_SPECK_OF_THE_VIEW * (view[2] - view[0])
-    })
+fn overlap(a: Rect, b: Rect) -> bool {
+    a[2] >= b[0] && a[0] <= b[2] && a[3] >= b[1] && a[1] <= b[3]
 }
 
-pub(crate) fn show_project_area() {
-    if project_area_is_in_view() {
+fn model_space_is_in_front() -> bool {
+    target().and_then(|t| system_variable(&t, "CTAB")).is_none_or(|tab| matches!(tab, HostSettingValue::Text(tab) if tab.eq_ignore_ascii_case("Model")))
+}
+
+fn drawing_was_empty_before_this_step() -> bool {
+    let drawn = STEP_DREW.with(|drawn| drawn.borrow().len() as u64);
+    query_page(&serde_json::json!({"layout": "Model", "limit": 1})).is_ok_and(|page| page.count <= drawn)
+}
+
+fn show(area: Option<Rect>) {
+    if !model_space_is_in_front() {
         return;
     }
-    match project_area() {
+    match area {
+        Some(area) if view_rect().is_some_and(|view| overlap(area, view)) && !drawing_was_empty_before_this_step() => {}
         Some([w, s, e, n]) => drop(zoom_window([w, s], [e, n])),
         None => zoom_extents(),
     }
+}
+
+pub(crate) fn show_project_area() {
+    show(project_area());
+}
+
+pub(crate) fn show_placed(placed: Option<Rect>) {
+    let elsewhere = placed.filter(|placed| project_area().is_some_and(|area| !overlap(*placed, area)));
+    show(elsewhere.or_else(project_area));
 }
 
 pub fn zoom_window(min: [f64; 2], max: [f64; 2]) -> Result<(), String> {
