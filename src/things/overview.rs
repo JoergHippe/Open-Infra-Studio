@@ -10,7 +10,7 @@ use super::kinds::Kinds;
 use super::present::{self, Each, Present};
 use super::reconcile::Finding;
 use super::follow;
-use super::journal::{Checkpoint, Listed};
+use super::journal::Listed;
 use crate::bridge;
 use crate::lang::tr;
 
@@ -33,9 +33,9 @@ struct Book {
 }
 
 impl Book {
-    fn listed_otherwise(&self, journal: &Checkpoint) -> HashSet<Uuid> {
-        let seen = self.things.iter().filter(|(id, s)| s.listed != journal.things.get(id).copied()).map(|(id, _)| *id);
-        let unseen = journal.things.keys().filter(|id| !self.things.contains_key(id)).copied();
+    fn listed_otherwise(&self, journal: &HashMap<Uuid, Listed>) -> HashSet<Uuid> {
+        let seen = self.things.iter().filter(|(id, s)| s.listed != journal.get(id).copied()).map(|(id, _)| *id);
+        let unseen = journal.keys().filter(|id| !self.things.contains_key(id)).copied();
         seen.chain(unseen).collect()
     }
 }
@@ -97,7 +97,7 @@ fn renew(tab: u64) -> Result<(), String> {
         ids.extend(follow::owners(&handles)?);
     }
     if records_changed {
-        let journal = change::checkpoint()?;
+        let journal = change::all_listed()?;
         ids.extend(BOOKS.lock().unwrap().entry(tab).or_default().listed_otherwise(&journal));
     }
     if ids.is_empty() {
