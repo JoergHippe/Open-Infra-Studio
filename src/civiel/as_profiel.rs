@@ -770,7 +770,7 @@ fn has_any(line: &EntityType, keys: &[&str]) -> bool {
     keys.iter().any(|key| super::data_value(line, key).is_some())
 }
 
-fn stands_for_axis(line: &EntityType) -> bool {
+pub(crate) fn stands_for_axis(line: &EntityType) -> bool {
     has_any(line, &["ontwerpprofiel"]) || has_any(line, &["corridor"]) && has_any(line, &["as_handle", "as"])
 }
 

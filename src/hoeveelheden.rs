@@ -6,7 +6,7 @@ use ocs_plugin_api::host::codec::{CadDocument, EntityType, Handle};
 
 use uuid::Uuid;
 
-use crate::civiel::as_profiel::Alignment;
+use crate::civiel::as_profiel::{stands_for_axis, Alignment};
 use crate::lang::tr;
 use crate::object_data::Part;
 use crate::things::kinds::Kinds;
@@ -382,8 +382,17 @@ pub(crate) struct RoadLines {
     unit: f64,
 }
 
+fn is_on_object(e: &EntityType, group: &str, object: &str) -> bool {
+    nlcs::parse_layer(&e.common().layer).is_ok_and(|layer| layer.group == group && layer.object == object)
+}
+
 fn on_the_axis_layer(e: &EntityType) -> bool {
-    nlcs::parse_layer(&e.common().layer).is_ok_and(|layer| (layer.group.as_str(), layer.object.as_str()) == ("AM", "AS"))
+    is_on_object(e, "AM", "AS")
+}
+
+fn captioned_section_types(doc: &CadDocument) -> HashSet<&str> {
+    let captions = doc.model_space_entities().filter(|e| matches!(e, EntityType::Text(_)) && is_on_object(e, "AL", "PROFIELBALK"));
+    captions.filter_map(|e| crate::object_data::value(e, "profieltype")).collect()
 }
 
 impl RoadLines {
@@ -394,7 +403,7 @@ impl RoadLines {
         let mut loose = Vec::new();
         for e in doc.model_space_entities().filter(|e| counted(e)) {
             let fields = crate::object_data::data(e);
-            if on_the_axis_layer(e) && !fields.contains_key("corridor") {
+            if on_the_axis_layer(e) && !stands_for_axis(e) {
                 lines.axes.extend(Alignment::from_entity(e).map(|axis| (e.common().handle, axis)));
             }
             match road(e, &fields) {
@@ -431,7 +440,7 @@ impl RoadLines {
     }
 
     fn follows_a_counted_axis(&self, e: &EntityType, fields: &BTreeMap<String, String>) -> bool {
-        if !fields.contains_key("corridor") || !on_the_axis_layer(e) {
+        if !stands_for_axis(e) || !on_the_axis_layer(e) {
             return false;
         }
         let made_for = fields.get("as_handle").and_then(|handle| crate::civiel::api::parse_handle(handle).ok());
@@ -1266,7 +1275,7 @@ pub fn compute(doc: &CadDocument, unit_factor: f64, selection: Option<&HashSet<H
     let f = unit_factor.max(1e-9);
     let mut q = Quantities { from_selection: selection.is_some(), unit_factor: f, ..Default::default() };
     let things = things(doc, f, &q.looks(), selection);
-    let pictures: HashSet<Handle> = crate::civiel::rerun::runs("profieltype").into_iter().flat_map(|(_, drawn)| drawn).collect();
+    let section_types = captioned_section_types(doc);
     let counted = |e: &EntityType| {
         !matches!(e, EntityType::Viewport(_) | EntityType::AttributeDefinition(_) | EntityType::RasterImage(_))
             && !things.drawn.contains(&e.common().handle)
@@ -1274,7 +1283,7 @@ pub fn compute(doc: &CadDocument, unit_factor: f64, selection: Option<&HashSet<H
             && !crate::profielkader::is_profile_graphics(e)
             && !crate::compare::is_overlay(e)
             && !crate::civiel::landmeten::is_cross(e)
-            && !pictures.contains(&e.common().handle)
+            && crate::object_data::value(e, "profieltype").is_none_or(|name| !section_types.contains(name))
     };
     let lines = RoadLines::of(doc, f, &counted);
     let mut junctions: Vec<(String, crate::civiel::terrein::Tin)> = Vec::new();
