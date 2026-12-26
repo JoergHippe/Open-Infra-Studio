@@ -555,14 +555,13 @@ fn replace_model(model: Sheets, set: &str, label: &str, axis: Handle) -> Result<
                 "OCS zette de bladen niet in de modelruimte, waar de as staat (wordt er een blok bewerkt?). Sluit de blokbewerker en probeer het opnieuw.",
                 "OCS did not put the sheets in model space, where the alignment is (is a block being edited?). Close the block editor and try again.",
             );
-            let handles = bridge::append_in(label, model.out.into_entities(), space, elsewhere)?;
-            let removed = bridge::remove_replaced(label, &originals);
-            let mut index = handles.clone();
-            if removed.is_err() {
+            let placed = bridge::replace_in(label, model.out.into_entities(), &originals, space, elsewhere)?;
+            let mut index = placed.handles.clone();
+            if placed.originals_removed.is_err() {
                 index.extend(originals.iter().map(|(h, _)| *h));
             }
             bridge::index_add("bladen", set, &index, true);
-            removed.map(|()| handles)
+            placed.originals_removed.map(|()| placed.handles)
         })
     })
 }
@@ -1161,32 +1160,16 @@ fn sheet(ctx: &Ctx, req: &Request, lay: &SheetLayout, al: &Alignment, spans: &[S
     Ok(counts)
 }
 
-fn ends_as_pdf(path: &std::path::Path, size: u64) -> bool {
+fn is_whole_pdf(path: &std::path::Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let mut tail = Vec::new();
     std::fs::File::open(path)
         .and_then(|mut file| {
+            let size = file.metadata()?.len();
             file.seek(SeekFrom::Start(size.saturating_sub(32)))?;
             file.read_to_end(&mut tail)
         })
         .is_ok_and(|_| tail.windows(5).any(|w| w == b"%%EOF"))
-}
-
-fn written(path: &std::path::Path, limit: std::time::Duration) -> bool {
-    use std::time::{Duration, Instant};
-    let start = Instant::now();
-    let (mut last, mut since) = (0, start);
-    while start.elapsed() <= limit {
-        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        if size != last {
-            (last, since) = (size, Instant::now());
-        }
-        if size > 0 && (ends_as_pdf(path, size) || since.elapsed() >= Duration::from_millis(400)) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    false
 }
 
 pub fn pdf(name: Option<String>, axis: Option<Handle>, dir: Option<std::path::PathBuf>, progress: &dyn Fn(String)) -> Result<String, String> {
@@ -1221,12 +1204,22 @@ pub fn pdf(name: Option<String>, axis: Option<Handle>, dir: Option<std::path::Pa
     for (i, Listed { layout, paper, .. }) in sheets.iter().enumerate() {
         progress(format!("PDF {}/{}: {layout} …", i + 1, sheets.len()));
         let path = dir.join(format!("{layout}.pdf"));
-        let _ = std::fs::remove_file(&path);
-        let line = format!("-PLOT Y {layout} PDF {paper} Millimeters Landscape N Layout 1:1 Center N Y N N N {} N Y", path.display());
+        let p = path.display();
+        if let Err(error) = std::fs::remove_file(&path) {
+            if path.exists() {
+                return Err(crate::lang::tr_format!(
+                    "{layout}: de vorige PDF kan niet worden vervangen ({p}: {error}). Staat hij open in een ander programma, of mag er in deze map niet worden geschreven?",
+                    "{layout}: the earlier PDF cannot be replaced ({p}: {error}). Is it open in another program, or is writing in this folder not allowed?"
+                ));
+            }
+        }
+        let line = format!("-PLOT Y {layout} PDF {paper} Millimeters Landscape N Layout 1:1 Center N Y N N N {p} N Y");
         bridge::execute(&line)?;
-        if !written(&path, std::time::Duration::from_secs(90)) {
-            let p = path.display();
-            return Err(crate::lang::tr_format!("{layout}: Open CAD Studio schreef geen PDF ({p})", "{layout}: Open CAD Studio wrote no PDF ({p})"));
+        if !is_whole_pdf(&path) {
+            return Err(crate::lang::tr_format!(
+                "{layout}: Open CAD Studio schreef geen PDF ({p}). Mag er in deze map worden geschreven? De reden staat op de opdrachtregel.",
+                "{layout}: Open CAD Studio wrote no PDF ({p}). Is writing in this folder allowed? The command line gives the reason."
+            ));
         }
         done.push(path.display().to_string());
     }
@@ -1393,8 +1386,8 @@ mod tests {
     #[test]
     fn an_original_gone_already_counts_as_removed() {
         crate::settings::with_test_file(|| {
-            sheet_drawing(0, |_| {}, |_, _, _| {
-                bridge::remove_replaced("Bladen As 1", &[(Handle::new(0x4242), frame_layer().name)]).unwrap();
+            sheet_drawing(0, |_| {}, |_, _, axis| {
+                bridge::replace_in("Bladen As 1", Vec::new(), &[(Handle::new(0x4242), frame_layer().name)], axis, "").unwrap().originals_removed.unwrap();
             });
         });
     }
