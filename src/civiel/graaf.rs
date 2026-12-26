@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::as_profiel::Alignment;
 use super::doorsnede::{self, Cuttable};
 use super::levering::Terrains;
+use super::riool_in_profiel::Sewers;
 use super::{afgeleid, api, CivielOptions, GivenGround, LaidOn, ProjectArea};
 use crate::bridge;
 use crate::gis::crs::XY;
@@ -295,20 +296,22 @@ fn stale_reading(terrains: &Terrains, products: &[Product], options: &[CivielOpt
     let doc = terrains.doc;
     let mut by_units = std::collections::HashMap::new();
     let mut ground = Ground::of(terrains);
+    let unit = bridge::target().map_or(1.0, |t| t.unit_factor);
     products
         .iter()
         .zip(options)
         .map(|(p, opt)| {
             let Some(h) = handle(&p.as_handle) else { return Ok(Some(String::new())) };
             let Some(mut now) = fingerprints(doc, h, &p.soort, opt, &mut ground) else { return Ok(Some(String::new())) };
-            if let Some(sn) = &p.snijlijnen {
+            let recorded = p.snijlijnen.or_else(|| (p.soort == LENGTH).then(|| super::as_profiel::section_layout(opt, unit).0));
+            if let Some(sn) = &recorded {
                 let along = doc.get_entity(h).and_then(Alignment::from_entity).map(|al| Ok::<_, String>((sn.lines(&al), sn.area(&al), around(sn.area(&al))?))).transpose()?;
                 if p.soort != LENGTH {
                     let base = by_units.entry(sn.eenheid.to_bits()).or_insert_with(|| doorsnede::cuttables_in(doc, sn.eenheid));
                     let (lines, extra) = along.as_ref().map(|(lines, _, near)| (lines.as_slice(), doorsnede::cuttables_in(near, sn.eenheid))).unwrap_or_default();
                     now.extend(doorsnede::cut_fingerprints(base.iter().chain(&extra), lines, sn.eenheid));
                 }
-                let objects = along.as_ref().and_then(|(_, area, near)| doorsnede::things_fingerprint(&doorsnede::things_along(doc, near, *area)));
+                let objects = along.as_ref().map(|(_, area, near)| Ok::<_, String>(doorsnede::objects_fingerprint(&doorsnede::things_along(doc, near, *area), &Sewers::read(doc, near, *area, sn.eenheid)?))).transpose()?.flatten();
                 if objects.is_some() || p.bronnen.iter().any(|(k, _)| k == OBJECTS) {
                     now.push((OBJECTS.into(), objects.unwrap_or_default()));
                 }
