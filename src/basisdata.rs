@@ -474,7 +474,7 @@ pub fn klic_place(site: &Site, lev: &klic::Levering, opt: &KlicOptions) -> Resul
         ..bridge::Delivery::default()
     };
     let (refreshed, layers) = batch.refresh(&label, bridge::KLIC_GROUP, format!("KLIC-levering {} (Kadaster)", lev.meldnummer), &delivery)?;
-    let mut extra = lev.lies_elsewhere(site)? + &crate::gis::klic_extra::before_digging(&precautions) + &lev.told(&drawn, klic::View::Plan) + &standing.told + &kept_labels;
+    let mut extra = lev.lies_elsewhere(site)? + &klic::before_digging(&precautions) + &lev.told(&drawn, klic::View::Plan) + &standing.told + &kept_labels;
     if !lev.extras.attachments.is_empty() {
         extra.push_str(&format!(" {} {}.", lev.extras.attachments.len(), crate::lang::tr("bijlagen: open ze op de pagina BGT · Kadaster · KLIC", "attachments: open them on the BGT · Kadaster · KLIC page")));
     }
