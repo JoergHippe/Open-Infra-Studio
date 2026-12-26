@@ -405,7 +405,7 @@ pub fn klic_place(site: &Site, lev: &klic::Levering, opt: &KlicOptions) -> Resul
         let chosen: std::collections::HashSet<&str> = batch.entities.iter().filter_map(klic_unrecorded::id).collect();
         standing.entities.retain(|old| klic_unrecorded::id(old).is_some_and(|id| chosen.contains(id)));
     }
-    let unrecorded = klic_unrecorded::in_plan(standing.entities, &batch.entities, site.drawing_rect(f), o.clip, f);
+    let unrecorded = klic_unrecorded::in_plan(standing.entities, &batch.entities, site.drawing_rect(f), o.clip, bridge::is_recorded(&label), f);
     klic_unrecorded::refuse_to_draw_twice(&label, &unrecorded, batch.entities.iter())?;
     let kept_labels = klic_unrecorded::told_of_the_kept_labels(&unrecorded, &batch.entities);
     if !o.object_data {

@@ -240,7 +240,7 @@ impl Usual {
     }
 }
 
-pub(crate) fn in_plan(standing: Vec<EntityType>, arriving: &[EntityType], project: Rect, clipped: bool, per_metre: f64) -> Vec<Unrecorded> {
+pub(crate) fn in_plan(standing: Vec<EntityType>, arriving: &[EntityType], project: Rect, clipped: bool, recorded_before: bool, per_metre: f64) -> Vec<Unrecorded> {
     let slack = SAME_PLACE_M * per_metre;
     let objects = by_object(arriving);
     let places: Vec<Vec<usize>> = crate::parallel::map(&standing, |now| at_the_same_place(now, arriving, delivered_as(now, &objects), project, slack));
@@ -273,7 +273,7 @@ pub(crate) fn in_plan(standing: Vec<EntityType>, arriving: &[EntityType], projec
     for (at, settled) in beside_their_line {
         found[at] = settled;
     }
-    for (at, label) in moved_labels(&standing, &found, &objects) {
+    for (at, label) in moved_labels(&standing, &found, &objects, recorded_before) {
         found[at] = Found::Changed(vec![label]);
     }
     standing.into_iter().zip(found).map(|(now, found)| Unrecorded { now, found }).collect()
@@ -295,19 +295,19 @@ fn by_place<'a>(standing: impl Iterator<Item = (&'a EntityType, &'a Found)>) -> 
     Objects { displaced, in_place }
 }
 
-fn moved_labels(standing: &[EntityType], found: &[Found], objects: &HashMap<(String, Form), Vec<usize>>) -> Vec<(usize, usize)> {
+fn moved_labels(standing: &[EntityType], found: &[Found], objects: &HashMap<(String, Form), Vec<usize>>, recorded_before: bool) -> Vec<(usize, usize)> {
     let taken: HashSet<usize> = found.iter().flat_map(|found| match found {
         Found::AsDrawn(new) | Found::WholeOfTheCut(new) | Found::Changed(new) => new.as_slice(),
         Found::Unclear => &[],
     }).copied().collect();
-    let with_their_object = by_place(standing.iter().zip(found)).displaced;
+    let Objects { displaced, in_place } = by_place(standing.iter().zip(found));
     let mut astray: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, (now, found)) in standing.iter().zip(found).enumerate() {
         if let (EntityType::Text(_), Found::Unclear, Some(id)) = (now, found, id(now)) {
             astray.entry(id).or_default().push(at);
         }
     }
-    astray.into_iter().filter(|(id, _)| !with_their_object.contains(id)).flat_map(|(_, labels)| {
+    astray.into_iter().filter(|(id, _)| in_place.contains(id) || recorded_before && !displaced.contains(id)).flat_map(|(_, labels)| {
         let free: Vec<usize> = delivered_as(&standing[labels[0]], objects).iter().copied().filter(|new| !taken.contains(new)).collect();
         if labels.len() <= free.len() { labels.into_iter().zip(free).collect() } else { Vec::new() }
     }).collect()
