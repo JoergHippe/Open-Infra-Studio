@@ -15,6 +15,7 @@
   - A sewer you took over with **Take over GWSW** is drawn round, also when it is egg-shaped or rectangular, and straight from manhole to manhole. On the import itself shape and place are right.
 - **BGT in 3D:** run `CIV_BGT3D` again. What stood at 0 m is replaced, or removed and named when there is no ground for it. You need not take the old one out first any more.
 - **Your own pictures and height files with the same file name:** add the first one once more. Both then show their own picture.
+- **A design line that stands at the wrong height in a long section:** the text under 2026.52.4 below says how to see it and what to do. A section you draw again with this version keeps the line at its height.
 - **A length profile or bill of quantities from an earlier version** does not move or count along by itself. Draw it again for that.
 - **The drawing sheet:** make it again with `GIS_SHEET` to get your own layers and all sources on it. Project, subject, number and drawn-by stay as you had them.
 
@@ -25,12 +26,9 @@
 - **Your own aerial photo or height file goes behind the drawing** (#377), and two files with the same name each keep their own picture.
 - **The file buttons in the Civiel tab open files from a folder with a space in its name** (#385).
 - **Parking bays may have any width from 1 to 10 m** (#386), and any angle from 30 to 90°. In the Netherlands the message says when a size is not in the table of NEN 2443. Elsewhere it says that depth and aisle come from a Dutch standard: check what applies there.
-- **The view stays where it is when you fetch something** (#394). It zoomed out to the whole drawing each time. A file of your own still does that.
-- **An aerial photo goes behind the lines, also when you look at another drawing while it loads** (#394).
-- **The label of a point stands beside its marker** (#394), no longer on top of it. In a drawing you already have, the labels move when you import that source again.
-- **The search field finds "RD 104885 425320"** (#394), as its own example says.
 - **A street name in the BGT no longer stands through itself** (#388), also after **Update BGT**. Import the BGT again to clear it up in a drawing you already have.
 - **Drawing the sheets along an alignment again** (`CIV_SHEETS`) is about four times as fast (#392): 24 s became 6 s in a test.
+- **Sheets as PDF** (#396): when a file cannot be written, the program says so within seconds, and it no longer reports success while an old PDF is still there.
 - **Text in a drawing in feet** could come out about three times too small when a command started while the drawing was still opening (#389).
 
 **Known faults, not repaired yet**
@@ -48,6 +46,8 @@
 - **The sewer check counts every pipe from GWSW as round**, with the width as diameter. A wide, low rectangular pipe that is too small can pass, and a GWSW export says round. Look at the shape before you take the sewer over, and work out those pipes yourself.
 - **Quantities count egg-shaped sewers from GWSW as round pipes of the same width**, on the layer of the round pipe. Shape, width and height are right in the data of each pipe.
 - **In the centre of Utrecht most manholes from GWSW come in twice**, because the data of another municipality holds a copy of them. The text under 2026.52.3 below has a line that takes them out.
+- **The bill of quantities counts the axis of a road twice once its road body is drawn.** The text under 2026.52.4 below says what to do.
+- **A cross section type drawn on the sheet counts as road in the quantities.** `CIV_ASSEMBLY … PLAATS=` with the type `weg` adds 2.56 m of axis, 15.65 m of ground line and 1.95 m² of foundation.
 - **Quantities can still count a hatched area wrong in a few cases**, without a word:
   - **A ring cut in two, with each half hatched:** 91.11 for 65.97 m². Give both halves a closed outline.
   - **Two hatches that overlap inside one outline**, or an island hatched as well as the whole around it: the overlap can count twice. Select only the outline and tick **Selected entities only**.
@@ -135,6 +135,8 @@ If you come from an older version, read the notes below as well. In the Plugin M
 - **Repaired in 2026.52.5: cross sections and long sections in the Civiel tab leave out the sewers, and do not say so.** **Cross sections** and **Long profile** (`CIV_CROSS_SECTIONS`, `CIV_LONG_PROFILE`) draw the ground, but no sewer from GWSW, no sewer you took over with **Take over GWSW**, and no sewer you drew yourself. The message does not name what is missing. With a KLIC delivery in the drawing, the sections do show cables and pipes of it, so they look complete. In a test in Utrecht a sewer of 1,000 mm lay about 4 m under the ground, and the long section across it showed nothing. **Do not use such a section to judge what lies in the ground.**
   - **Pipes from `GIS_Q_GWSW` also lie at height 0 in the drawing.** Properties and `LIST` give elevation 0.0000. That is not their level.
   - **What you can do now:** look in the plan which sewers cross your section. For the levels of a sewer from GWSW, work in a copy of your drawing: select the pipe and click **Take over GWSW** under the sewer button in the Civiel tab. It writes the invert levels, the size and the ground levels beside the pipe. Where GWSW gives no level, the message says that the invert is unknown. Then draw the sewer in your section yourself.
+- **Repaired in 2026.52.5: after you draw a long section again on lower ground, the design line in it can stand at the wrong height.** It happens when the new ground makes the section start at a lower level. The line stays where it was on the paper while the levels beside it change, and nothing says so. In a test a design at +10.50 m then read +6.70 m. The labels of the line itself still say +10.50, and the design is still right: the road body, the volumes and the LandXML export keep +10.50. **Do not select that line to click Design profile again:** the design itself then becomes +6.70 m, and with it the next road body and its volumes.
+  - **What you can do now:** compare the design line with its own labels each time a long section was drawn again, also after `CIV_PROFILES_UPDATE`. If they differ, draw a new line at the right height in the section, select that one and click **Design profile**. The old line then goes away.
 - **A danger area in a KLIC delivery does not say that you must contact the operator before you dig, or whom.** The program hatches the area in red and counts it in the answer ("areas with a precaution requirement"). The object data name what is asked only as a code, such as `eis=aanwezigheidNetbeheerder` (the operator must be present), and the operator as a code, such as `KL9999`. The contact details that the delivery gives are not taken over. **Before you dig in such an area, look in the delivery itself for what the operator asks and whom you must contact.**
 - **The GIS window shows only the first line of the answer when you place a KLIC delivery.** The rest runs off the right edge. You can read that the delivery is not complete, but not which operators sent nothing, or what was not drawn. **Read the whole answer before you use the drawing:** close the window and press F2 in the drawing.
 - **A KLIC delivery of another place comes in without a word.** Compare the place of the delivery with your project before you place it.
@@ -143,6 +145,7 @@ If you come from an older version, read the notes below as well. In the Plugin M
 - **The sewer check can still pass a pipe that is too small when a pipe has settled.** `CIV_SEWER_GWSW` turns a gravity pipe round whose end lies more than 1 mm higher than its start. The text under 2026.52.3 below says how to see it and what to do.
 - **`CIV_SEWER_UPDATE` with `PUTNR=` and `BOB=` does nothing to a sewer from GWSW**, although the answer names the new invert. Pipes taken over keep their levels.
 - **The sewer check counts every pipe from GWSW as round**, with the width as diameter. A wide, low rectangular pipe that is too small can pass, and a GWSW export says round. Look at the shape before you take the sewer over, and work out those pipes yourself.
+- **The bill of quantities counts the axis of a road twice once its road body is drawn.** An axis of 100 m then stands in it as 200 m, also in the bill on the drawing and in `quantities.csv`. The other rows we checked, such as asphalt, paving, kerbs and verges, are right. **What you can do now:** select only the axis, click **Bill of quantities** and place it; that bill gives the right length. Or make the bill before you draw the road body.
 - **Repaired in 2026.52.5: quantities count buildings too often when 3D buildings are in the drawing.** Count before you place them, or select one flat building, type `SELECTSIMILAR`, and tick **Selected entities only**.
 - **Quantities can still count a hatched area wrong in a few cases**, without a word. Most of these are repaired in 2026.52.5:
   - **Two areas of the same size next to each other, where only one has a closed outline**, such as the two halves of a ring or a circle: they can count as one area. Give both a closed outline.
@@ -154,6 +157,7 @@ If you come from an older version, read the notes below as well. In the Plugin M
 - **Quantities count egg-shaped sewers from GWSW as round pipes of the same width**, on the layer of the round pipe. Shape, width and height are right in the data of each pipe.
 - **Repaired in 2026.52.5: BGT in 3D puts objects at 0 m NAP where the ground was not measured**, mostly under and beside buildings. Take no heights from it there.
 - **The aerial photo does not go along when you move the drawing or its folder.** Open the drawing in its new place and add the photo again. **The drawing sheet can leave out the source of the photo:** write it in the title block yourself.
+- **Repaired in 2026.52.5: an old PDF of a drawing sheet can pass for the new one.** When you may not write in the folder, `CIV_SHEETS_PDF` still answers "5 sheet(s) as PDF", and the PDFs that were there stay as they were. We saw it in a folder that was read-only. **Before you send a PDF out, check that its date and time are later than your command.** If not, make the folder writable and give the command again, or choose another folder with `MAP=`.
 - **Repaired in 2026.52.5: two pictures or height files of your own with the same file name get mixed up** when you add them from different folders: one place then shows the wrong picture, without a word. Give one of them another name before you add it. The text under 2026.52.3 below says what to do when it is in your drawing already.
 - **Repaired in 2026.52.5: the legend on the drawing sheet leaves out layers you made yourself, and data you added after you made the sheet.** Make the sheet again when the map is ready, and write your own layers in the legend yourself.
 - **Repaired in 2026.52.5: the buttons in the Civiel tab cannot open a file from a folder with a space in its name.** Put the file in a folder without spaces, and without a space in the file name.
