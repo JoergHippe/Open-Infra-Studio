@@ -285,24 +285,31 @@ impl Old {
     }
 }
 
-fn numbers_under_another_name(olds: &mut [Old], delivered: &[Supplied], tolerance: f64) {
+fn numbers_under_another_name(olds: &mut [Old], now: &Now, identifier: &[String], tolerance: f64) {
     let supplied: Vec<Supplied> = olds.iter().map(|old| old.supplied.clone()).collect();
-    let number_there: HashMap<usize, Option<&str>> = compare::compare(&supplied, delivered, false, tolerance).pairs.iter().map(|(old, now, _)| (*old, delivered[*now].identifier.as_deref())).collect();
+    let paired: HashMap<usize, usize> = compare::compare(&supplied, &now.news, false, tolerance).pairs.iter().map(|(old, new, _)| (*old, *new)).collect();
     let numbers_before: HashSet<&str> = olds.iter().filter_map(|old| old.recorded.as_deref()).collect();
-    let numbers_now: HashSet<&str> = delivered.iter().filter_map(|now| now.identifier.as_deref()).collect();
+    let numbers_now: HashSet<&str> = now.news.iter().filter_map(|new| new.identifier.as_deref()).collect();
     let (mut kept, mut replaced, mut elsewhere, mut exchanged) = (0, 0, 0, 0);
     for (at, old) in olds.iter().enumerate().filter(|(_, old)| old.number_lost()) {
         let before = old.recorded.as_deref();
-        match number_there.get(&at) {
-            Some(now) if *now == before => kept += 1,
-            Some(Some(now)) if numbers_before.contains(now) => exchanged += 1,
+        match paired.get(&at).map(|new| now.news[*new].identifier.as_deref()) {
+            Some(number) if number == before => kept += 1,
+            Some(Some(number)) if numbers_before.contains(number) => exchanged += 1,
             Some(Some(_)) => replaced += 1,
             _ if before.is_some_and(|number| numbers_now.contains(number)) => elsewhere += 1,
             _ => {}
         }
     }
-    if exchanged == 0 && kept > replaced && kept >= elsewhere {
-        olds.iter_mut().filter(|old| old.number_lost()).for_each(|old| old.supplied.identifier = old.recorded.clone());
+    let only_the_field_was_renamed = exchanged == 0 && kept > replaced && kept >= elsewhere;
+    for (at, old) in olds.iter_mut().enumerate().filter(|(_, old)| old.number_lost()) {
+        if let Some(&new) = paired.get(&at) {
+            let feature = &now.kept[now.outcome.things[new].row];
+            old.supplied.identifier = now.news[new].identifier.clone();
+            old.identifier_parts = identifier.iter().map(|field| feature["properties"][field].clone()).collect();
+        } else if only_the_field_was_renamed {
+            old.supplied.identifier = old.recorded.clone();
+        }
     }
 }
 
@@ -695,7 +702,7 @@ pub fn look(a: &crate::civiel::api::Args, cancelled: &dyn Fn() -> bool, progress
                 Ok(Now { kept, left, outcome, placement, transform, news })
             };
             if old_list.iter().any(Old::number_lost) {
-                numbers_under_another_name(&mut old_list, &read_now((features.clone(), Vec::new()), &mut timings)?.news, tol);
+                numbers_under_another_name(&mut old_list, &read_now((features.clone(), Vec::new()), &mut timings)?, &meaning_of.identifier, tol);
             }
             let asked_about = |i: usize| -> Result<bool, String> { Ok(!narrowed || borders.meets_any(&areas, &placed_of(&old_list[i].supplied.shape, borders.site, borders.unit))?) };
             let stable = meaning_of.proven_stable() && !old_list.iter().any(Old::number_lost);
